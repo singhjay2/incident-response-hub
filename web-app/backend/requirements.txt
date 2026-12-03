@@ -1,0 +1,6 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+tzdata>=2024.1   # IANA timezones on Windows (used for night-time warnings in recommendations)
+# tests
+pytest>=8
+httpx>=0.27
