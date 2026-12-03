@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>IncidentHub self-test</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; }
+    .pass { color: #12803d; } .fail { color: #d92d20; font-weight: 700; }
+    h2 { margin: 18px 0 4px; font-size: 15px; } li { margin: 2px 0; } #sum { font-size: 18px; font-weight: 700; margin: 12px 0; }
+  </style>
+</head>
+<body>
+  <h1>IncidentHub self-test</h1>
+  <p>Runs the business logic against the demo data using a separate storage key, so your real demo state is untouched.</p>
+  <div id="sum">Running…</div>
+  <div id="out"></div>
+  <script src="js/seed.js"></script>
+  <script src="js/store.js"></script>
+  <script>
+    (function () {
+      const S = IH.store, C = IH.consts;
+      let pass = 0, fail = 0, ul = null;
+      const out = document.getElementById('out');
+      function group(name) { const h = document.createElement('h2'); h.textContent = name; out.appendChild(h); ul = document.createElement('ul'); out.appendChild(ul); }
+      function t(name, fn) {
+        let ok = false, msg = '';
+        try { const r = fn(); ok = r !== false; if (!ok) msg = 'returned false'; } catch (e) { msg = e.message; }
+        ok ? pass++ : fail++;
+        const li = document.createElement('li'); li.className = ok ? 'pass' : 'fail';
+        li.textContent = (ok ? 'PASS  ' : 'FAIL  ') + name + (msg ? ' — ' + msg : ''); ul.appendChild(li);
+      }
+      const eq = (a, b) => { if (a !== b) throw new Error('expected ' + JSON.stringify(b) + ' got ' + JSON.stringify(a)); };
+      const truthy = (v, m) => { if (!v) throw new Error(m || 'expected truthy'); };
+      const fresh = (user) => { S.init({ key: 'ih_selftest', fresh: true }); if (user) S.setCurrentUser(user); };
+
+      group('Seed data');
+      fresh();
+      t('has teams, systems, employees', () => { truthy(S.data().teams.length >= 5 && S.data().systems.length >= 10 && S.data().employees.length >= 20); });
+      t('every assignment points to a real employee and system', () => truthy(S.data().assignments.every((a) => S.emp(a.employeeId) && S.sys(a.systemId))));
+      t('every system has exactly one owning team that exists', () => truthy(S.data().systems.every((s) => S.team(s.ownerTeamId))));
+      t('3 active and 3 resolved incidents', () => { eq(S.activeIncidents().length, 3); eq(S.resolvedIncidents().length, 3); });
+      t('timelines are chronological', () => truthy(S.data().incidents.every((i) => i.timeline.every((e, k, a) => k === 0 || a[k - 1].ts <= e.ts))));
+
+      group('Incident creation');
+      fresh('dana');
+      t('rejects empty title', () => eq(S.createIncident({ title: '  ', systemId: 'db', severity: 'SEV2' }).ok, false));
+      t('rejects missing system', () => eq(S.createIncident({ title: 'x', systemId: '', severity: 'SEV2' }).ok, false));
+      t('rejects bad severity', () => eq(S.createIncident({ title: 'x', systemId: 'db', severity: 'SEV9' }).ok, false));
+      t('creates with Investigating status, start time and creator as commander', () => {
+        const r = S.createIncident({ title: 'DB slow', systemId: 'db', severity: 'SEV2' });
+        truthy(r.ok); const i = S.inc(r.id);
+        eq(i.status, 'Investigating'); truthy(i.startedAt > 0); eq(i.roles.commander, 'dana'); eq(i.number, 'INC-1045');
+      });
+      t('viewer cannot create incidents', () => { S.setCurrentUser('leo'); eq(S.createIncident({ title: 'x', systemId: 'db', severity: 'SEV2' }).ok, false); S.setCurrentUser('dana'); });
+
+      group('Status workflow');
+      fresh('dana');
+      t('invalid transition is blocked', () => eq(S.changeStatus('inc_1043', 'Resolved').ok, false));
+      t('valid transition works and is logged', () => { const n = S.inc('inc_1043').timeline.length; truthy(S.changeStatus('inc_1043', 'Identified').ok); eq(S.inc('inc_1043').timeline.length, n + 1); });
+      t('resolving sets end time; reopening clears it and counts', () => {
+        truthy(S.changeStatus('inc_1044', 'Resolved').ok); truthy(S.inc('inc_1044').resolvedAt);
+        truthy(S.changeStatus('inc_1044', 'Investigating').ok); eq(S.inc('inc_1044').resolvedAt, null); eq(S.inc('inc_1044').reopenCount, 1);
+      });
+      t('severity change logged; invalid rejected', () => { truthy(S.changeSeverity('inc_1043', 'SEV1').ok); eq(S.changeSeverity('inc_1043', 'bad').ok, false); });
+
+      group('Roles and responders');
+      fresh('dana');
+      t('only one commander at a time; reassign is a handoff', () => {
+        S.assignRole('inc_1043', 'commander', 'julia');
+        const i = S.inc('inc_1043'); eq(i.roles.commander, 'julia');
+        truthy(i.timeline[i.timeline.length - 1].text.includes('handed off'));
+      });
+      t('duplicate responder rejected', () => eq(S.addResponder('inc_1043', 'julia').ok, false));
+      t('removing a role holder vacates the role', () => { S.removeResponder('inc_1043', 'julia'); eq(S.inc('inc_1043').roles.commander, null); eq(S.inc('inc_1043').roles.tech, null); });
+
+      group('Timeline, updates, actions');
+      fresh('dana');
+      t('empty note / update rejected', () => { eq(S.addNote('inc_1043', 'note', '  ').ok, false); eq(S.postUpdate('inc_1043', { message: '' }).ok, false); });
+      t('update logged and resets overdue clock', () => {
+        truthy(S.overdueInfo(S.inc('inc_1042')).overdue);
+        truthy(S.postUpdate('inc_1042', { audience: 'external', message: 'Working on it' }).ok);
+        eq(S.overdueInfo(S.inc('inc_1042')).overdue, false);
+      });
+      t('SEV1 interval shorter than SEV3', () => truthy(C.UPDATE_INTERVAL_MIN.SEV1 < C.UPDATE_INTERVAL_MIN.SEV3));
+      t('action needs title and owner; done is logged; overdue follow-up exists in seed', () => {
+        eq(S.addAction('inc_1043', { title: '', ownerId: 'julia' }).ok, false);
+        eq(S.addAction('inc_1043', { title: 'x', ownerId: 'ghost' }).ok, false);
+        truthy(S.addAction('inc_1043', { title: 'Check heap', ownerId: 'julia', due: '2030-01-01', type: 'mitigation' }).ok);
+        const a = S.inc('inc_1043').actions.slice(-1)[0]; truthy(S.setActionStatus('inc_1043', a.id, 'Done').ok);
+        truthy(S.inc('inc_1038').actions.some((x) => x.status !== 'Done' && x.due < S.today()));
+      });
+
+      group('Recommendation engine');
+      fresh('dana');
+      const rec = S.recommend({ systemId: 'payapi' });
+      t('primary on-call ranks first for Payments API', () => eq(rec[0].emp.id, 'tom'));
+      t('Expert outranks Familiar-only contributor', () => { const i = (id) => rec.findIndex((r) => r.emp.id === id); truthy(i('tom') < i('raj')); });
+      t('on-leave person is flagged unavailable and ranked last', () => {
+        const r = S.recommend({ systemId: 'db' }); const e = r.find((x) => x.emp.id === 'elena');
+        truthy(e.unavailable); eq(r[r.length - 1].emp.id, 'elena');
+      });
+      t('off-shift is penalised below same-role available people', () => {
+        const r = S.recommend({ systemId: 'checkout' });
+        truthy(r.find((x) => x.emp.id === 'lucas').reasons.some((x) => x.t === 'Off-shift'));
+        truthy(r.findIndex((x) => x.emp.id === 'noah') < r.findIndex((x) => x.emp.id === 'lucas'), 'available Secondary should outrank off-shift Primary');
+      });
+      t('excluded ids are not suggested', () => truthy(!S.recommend({ systemId: 'payapi', excludeIds: ['tom'] }).some((r) => r.emp.id === 'tom')));
+      t('deterministic result order', () => eq(JSON.stringify(S.recommend({ systemId: 'auth' }).map((r) => r.emp.id)), JSON.stringify(S.recommend({ systemId: 'auth' }).map((r) => r.emp.id))));
+      t('unknown system does not throw', () => { S.recommend({ systemId: 'nope', skills: ['kafka'] }); });
+      t('related-system people are suggested (Checkout downstream of Payments)', () => truthy(S.recommend({ systemId: 'payapi' }).some((r) => r.reasons.some((x) => x.k === 'dep'))));
+
+      group('Dependencies and blast radius');
+      fresh('dana');
+      t('downstream of Primary DB includes Payments API and Checkout (transitive)', () => { const d = S.blast('db').downstream.map((s) => s.id); truthy(d.includes('payapi') && d.includes('checkout')); });
+      t('upstream of Checkout includes the DB', () => truthy(S.blast('checkout').upstream.some((s) => s.id === 'db')));
+      t('circular dependency is rejected', () => {
+        const r = S.saveSystem({ id: 'db', name: 'Primary Database Cluster', ownerTeamId: 'plat', tier: 1, requiredSkills: [], dependsOn: ['checkout'] });
+        eq(r.ok, false); truthy(/circular/i.test(r.error));
+      });
+      t('self dependency rejected', () => eq(S.saveSystem({ id: 'db', name: 'Primary Database Cluster', ownerTeamId: 'plat', tier: 1, dependsOn: ['db'] }).ok, false));
+      t('blast radius terminates even on corrupt cyclic data', () => { S.sys('db').dependsOn = ['checkout']; S.blast('checkout'); S.sys('db').dependsOn = []; });
+
+      group('Coverage gaps and escalation');
+      fresh('dana');
+      const gaps = S.coverageGaps();
+      t('Notification Service flagged: no primary on-call', () => truthy(gaps.find((g) => g.system.id === 'notify').issues.some((i) => i.type === 'noPrimary')));
+      t('Data Pipeline flagged: no Airflow expert', () => truthy(gaps.find((g) => g.system.id === 'pipeline').issues.some((i) => i.type === 'noExpert')));
+      t('Search flagged: bus factor 1', () => truthy(gaps.find((g) => g.system.id === 'search').issues.some((i) => i.type === 'busFactor')));
+      t('gap clears when a second expert is assigned', () => {
+        S.data().employees.find((e) => e.id === 'sofia').skills.find((s) => s.skillId === 'elastic').level = 3;
+        truthy(!S.coverageGaps().find((g) => g.system.id === 'search').issues.some((i) => i.text.includes('Elasticsearch')));
+      });
+      t('escalation walks the chain, skips people already on the incident, then runs out', () => {
+        const id = 'inc_1043'; let n = 0, r;
+        while ((r = S.escalate(id)).ok && n < 10) n++;
+        truthy(n >= 1 && n < 10); eq(r.ok, false);
+      });
+      t('on-leave people are never in the escalation chain', () => truthy(!S.escalationChain('db').some((c) => c.emp.availability === 'On leave')));
+
+      group('Directory CRUD and permissions');
+      fresh('dana');
+      t('duplicate email rejected', () => eq(S.saveEmployee({ name: 'X', email: 'TOM.BECKER@acme.example', teamId: 'pay', availability: 'Available', access: 'responder', skills: [] }).ok, false));
+      t('bad email / missing team rejected', () => { eq(S.saveEmployee({ name: 'X', email: 'nope', teamId: 'pay', availability: 'Available', access: 'responder' }).ok, false); eq(S.saveEmployee({ name: 'X', email: 'x@y.com', teamId: '', availability: 'Available', access: 'responder' }).ok, false); });
+      t('duplicate skill / bad level rejected', () => {
+        eq(S.saveEmployee({ name: 'X', email: 'x@y.com', teamId: 'pay', availability: 'Available', access: 'responder', skills: [{ skillId: 'java', level: 2 }, { skillId: 'java', level: 3 }] }).ok, false);
+        eq(S.saveEmployee({ name: 'X', email: 'x@y.com', teamId: 'pay', availability: 'Available', access: 'responder', skills: [{ skillId: 'java', level: 9 }] }).ok, false);
+      });
+      t('skill aliases normalise', () => { eq(S.normalizeSkill('Postgres').skill.id, 'postgres'); eq(S.normalizeSkill(' K8S ').skill.id, 'k8s'); eq(S.normalizeSkill('Kubernetes').created, false); });
+      t('adding a duplicate skill via alias is rejected', () => eq(S.addSkill('pg').ok, false));
+      t('delete team with members is blocked', () => eq(S.deleteTeam('pay').ok, false));
+      t('deleting an employee removes assignments but keeps incident names readable', () => {
+        truthy(S.deleteEmployee('hana').ok);
+        truthy(!S.data().assignments.some((a) => a.employeeId === 'hana'));
+        truthy(S.empName('hana').includes('Hana Sato'));
+      });
+      t('cannot delete a system with an active incident', () => eq(S.deleteSystem('payapi').ok, false));
+      t('deleting a system cleans dependencies', () => { truthy(S.deleteSystem('pipeline').ok); truthy(!S.data().systems.some((s) => s.dependsOn.includes('pipeline'))); });
+      t('team lead edits only their own team', () => {
+        S.setCurrentUser('priya');
+        eq(S.saveEmployee({ name: 'New Hire', email: 'nh@acme.example', teamId: 'pay', availability: 'Available', access: 'responder', skills: [] }).ok, true);
+        eq(S.saveEmployee({ name: 'New Hire2', email: 'nh2@acme.example', teamId: 'plat', availability: 'Available', access: 'responder', skills: [] }).ok, false);
+        eq(S.setAssignment('tom', 'db', 'Contributor').ok, false);
+      });
+      t('lead cannot grant admin access', () => eq(S.saveEmployee({ name: 'Sneaky', email: 's@acme.example', teamId: 'pay', availability: 'Available', access: 'admin', skills: [] }).ok, false));
+      t('responder and viewer cannot edit the directory', () => { S.setCurrentUser('tom'); eq(S.saveTeam({ id: 'pay', name: 'Payments' }).ok, false); S.setCurrentUser('leo'); eq(S.setAssignment('tom', 'payapi', 'Owner').ok, false); });
+      t('people can set their own availability only', () => { S.setCurrentUser('tom'); truthy(S.setAvailability('tom', 'Off-shift').ok); eq(S.setAvailability('priya', 'Off-shift').ok, false); });
+
+      group('Search');
+      fresh('dana');
+      t('search by skill + min level', () => { const l = S.searchPeople({ skill: 'kafka', level: 3 }); truthy(l.length >= 2 && l.every((e) => e.skills.find((s) => s.skillId === 'kafka').level === 3)); });
+      t('combined filters and case-insensitive text', () => { eq(S.searchPeople({ q: 'KAFKA', team: 'data', onlyAvail: true }).every((e) => e.teamId === 'data'), true); });
+      t('no results returns empty list', () => eq(S.searchPeople({ q: 'zzzzz' }).length, 0));
+      t('system filter', () => truthy(S.searchPeople({ sys: 'payapi' }).length >= 5));
+
+      group('Postmortem');
+      fresh('dana');
+      t('draft contains title, duration and confirmed cause', () => {
+        truthy(S.generatePostmortem('inc_1038').ok); const pm = S.inc('inc_1038').postmortem;
+        truthy(pm.summary.includes('INC-1038') && pm.summary.includes('1h 25m'), 'summary should name the incident and its 1h 25m duration');
+        truthy(pm.rootCause.includes('refresh-token'));
+      });
+      t('active incident gets a draft too', () => { truthy(S.generatePostmortem('inc_1042').ok); truthy(S.inc('inc_1042').postmortem.summary.includes('still active')); });
+      t('markdown export includes timeline and action table', () => { const md = S.postmortemMarkdown('inc_1038'); truthy(md.includes('## Timeline') && md.includes('| Action |')); });
+      t('save persists fields', () => { S.savePostmortem('inc_1038', { summary: 'edited', status: 'published' }); eq(S.inc('inc_1038').postmortem.summary, 'edited'); eq(S.inc('inc_1038').postmortem.status, 'published'); });
+
+      group('Status page data and metrics');
+      fresh('dana');
+      t('system with SEV1 shows major outage, healthy system operational', () => { eq(S.systemStatus('payapi').level, 'major'); eq(S.systemStatus('db').level, 'ok'); });
+      t('downstream of SEV1 system is "at risk"', () => truthy(S.atRiskSystems().checkout));
+      t('MTTR computed from resolved incidents only', () => truthy(S.metrics().mttr > 0));
+
+      group('Persistence');
+      t('state survives a reload from storage', () => {
+        fresh('dana'); S.createIncident({ title: 'Persist me', systemId: 'db', severity: 'SEV4' });
+        S.init({ key: 'ih_selftest' });
+        truthy(S.data().incidents.some((i) => i.title === 'Persist me'));
+      });
+      t('reset restores the demo data', () => { S.reset(); truthy(!S.data().incidents.some((i) => i.title === 'Persist me')); });
+
+      try { localStorage.removeItem('ih_selftest'); } catch (e) {}
+      const sum = document.getElementById('sum');
+      sum.textContent = fail ? fail + ' FAILED, ' + pass + ' passed' : 'All ' + pass + ' tests passed';
+      sum.className = fail ? 'fail' : 'pass';
+      document.title = (fail ? 'FAIL ' : 'PASS ') + pass + '/' + (pass + fail);
+    })();
+  </script>
+</body>
+</html>
