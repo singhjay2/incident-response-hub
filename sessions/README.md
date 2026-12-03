@@ -1,0 +1,3 @@
+# Session exports
+
+Claude Code session exports, added progressively: sess1, sess2, sess3, ...
