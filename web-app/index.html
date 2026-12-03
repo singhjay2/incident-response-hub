@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IncidentHub</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><span class="brand-mark">IH</span><span>IncidentHub</span></div>
+      <nav class="nav" id="nav">
+        <a class="nav-link" href="#/dashboard" data-route="dashboard">Dashboard</a>
+        <a class="nav-link" href="#/incidents" data-route="incidents">Incidents</a>
+        <a class="nav-link" href="#/people" data-route="people">People &amp; expertise</a>
+        <a class="nav-link" href="#/teams" data-route="teams">Teams</a>
+        <a class="nav-link" href="#/systems" data-route="systems">Systems</a>
+        <a class="nav-link" href="#/skills" data-route="skills">Skills map</a>
+        <a class="nav-link" href="#/status" data-route="status">Public status page</a>
+      </nav>
+      <div class="sidebar-foot">
+        <label class="field-label" for="acting-as">Acting as</label>
+        <select id="acting-as" data-change="acting-as"></select>
+        <p class="muted small" id="acting-role"></p>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" data-action="toggle-nav" aria-label="Toggle menu">☰</button>
+        <h1 class="page-title" id="page-title">Dashboard</h1>
+        <div class="top-actions">
+          <button class="btn ghost" data-action="toggle-theme" title="Toggle dark mode" id="theme-btn">Dark mode</button>
+          <button class="btn ghost" data-action="reset-demo" title="Restore the original demo data">Reset demo data</button>
+          <button class="btn danger" data-action="declare" id="declare-btn">+ Declare incident</button>
+        </div>
+      </header>
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="confirm-root"></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <script src="js/seed.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/views.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
